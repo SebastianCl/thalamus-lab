@@ -4,7 +4,7 @@
 
 import { router } from '../router.js';
 import { store } from '../store.js';
-import { getProduct, garmentSVGs, garmentColors, products } from '../data/products.js';
+import { getProduct, garmentMockups, garmentColors, products } from '../data/products.js';
 import { designs, designCategories, getDesignsByCategory } from '../data/designs.js';
 import { formatPrice } from '../utils/helpers.js';
 import { showToast } from '../components/Toast.js';
@@ -30,7 +30,15 @@ export function renderCustomizer(container, params = {}) {
       <!-- LEFT: Canvas Preview -->
       <div class="customizer__preview">
         <div class="customizer__canvas-wrap" id="canvas-wrap">
-          <canvas id="customizer-canvas"></canvas>
+          <!-- The realistic HTML/CSS garment preview layer -->
+          <div class="garment-preview" id="garment-preview">
+            <div class="garment-preview__color" id="garment-color-layer"></div>
+            <div class="garment-preview__texture" id="garment-texture-layer"></div>
+          </div>
+          <!-- Fabric.js Canvas positioned absolute on top -->
+          <div class="customizer__canvas-overlay">
+            <canvas id="customizer-canvas"></canvas>
+          </div>
         </div>
         <div class="customizer__view-toggles">
           <button class="btn btn--sm btn--primary" id="view-front">Vista Frontal</button>
@@ -168,6 +176,149 @@ async function loadFabric() {
   return fabricModule;
 }
 
+const transparencyCache = new Map();
+
+async function processImageTransparency(src) {
+  if (transparencyCache.has(src)) {
+    return transparencyCache.get(src);
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.src = src;
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || img.width;
+        canvas.height = img.naturalHeight || img.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const data = imgData.data;
+        const width = canvas.width;
+        const height = canvas.height;
+
+        const visited = new Uint8Array(width * height);
+        const queue = [];
+
+        function pushPixel(x, y) {
+          const idx = y * width + x;
+          if (x >= 0 && x < width && y >= 0 && y < height && !visited[idx]) {
+            visited[idx] = 1;
+            queue.push(idx);
+          }
+        }
+
+        // Push borders
+        for (let x = 0; x < width; x++) {
+          pushPixel(x, 0);
+          pushPixel(x, height - 1);
+        }
+        for (let y = 0; y < height; y++) {
+          pushPixel(0, y);
+          pushPixel(width - 1, y);
+        }
+
+        const refR = 0;
+        const refG = 0;
+        const refB = 0;
+        const tolerance = 30; // Tolerance for black background artifacts
+
+        let head = 0;
+        while (head < queue.length) {
+          const idx = queue[head++];
+          const x = idx % width;
+          const y = Math.floor(idx / width);
+
+          const rIdx = idx * 4;
+          const r = data[rIdx];
+          const g = data[rIdx + 1];
+          const b = data[rIdx + 2];
+
+          const diff = Math.max(Math.abs(r - refR), Math.abs(g - refG), Math.abs(b - refB));
+
+          if (diff <= tolerance) {
+            data[rIdx + 3] = 0; // Transparent
+            pushPixel(x + 1, y);
+            pushPixel(x - 1, y);
+            pushPixel(x, y + 1);
+            pushPixel(x, y - 1);
+          }
+        }
+
+        ctx.putImageData(imgData, 0, 0);
+        const dataUrl = canvas.toDataURL('image/png');
+        transparencyCache.set(src, dataUrl);
+        resolve(dataUrl);
+      } catch (e) {
+        console.error('Transparency processing error:', e);
+        resolve(src);
+      }
+    };
+    img.onerror = () => {
+      resolve(src);
+    };
+  });
+}
+
+async function generateThumbnail() {
+  if (!fabricCanvas) return '';
+
+  return new Promise((resolve) => {
+    try {
+      const mockupInfo = garmentMockups[selectedGarmentType];
+      const mockupSrc = currentView === 'front' ? mockupInfo.front : mockupInfo.back;
+      const transparentUrl = transparencyCache.get(mockupSrc) || mockupSrc;
+
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = transparentUrl;
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 500;
+        canvas.height = 600;
+        const ctx = canvas.getContext('2d');
+
+        // Draw t-shirt shape
+        ctx.drawImage(img, 0, 0, 500, 600);
+
+        // Color shape (source-atop)
+        ctx.globalCompositeOperation = 'source-atop';
+        ctx.fillStyle = selectedColor.hex;
+        ctx.fillRect(0, 0, 500, 600);
+
+        // Blend folds and shadows (multiply)
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.drawImage(img, 0, 0, 500, 600);
+
+        // Draw design (source-over)
+        ctx.globalCompositeOperation = 'source-over';
+
+        // Hide guide box
+        const guide = fabricCanvas.getObjects().find(obj => obj.isGuide);
+        if (guide) guide.set({ opacity: 0 });
+        fabricCanvas.renderAll();
+
+        const fabricCanvasEl = fabricCanvas.lowerCanvasEl;
+        ctx.drawImage(fabricCanvasEl, 0, 0, 500, 600);
+
+        if (guide) guide.set({ opacity: 1 });
+        fabricCanvas.renderAll();
+
+        resolve(canvas.toDataURL('image/png', 0.8));
+      };
+      img.onerror = () => {
+        resolve(fabricCanvas.toDataURL({ format: 'png', quality: 0.6 }));
+      };
+    } catch (e) {
+      console.error('Thumbnail generation error:', e);
+      resolve('');
+    }
+  });
+}
+
 async function initCanvas() {
   try {
     const fabric = await loadFabric();
@@ -187,14 +338,13 @@ async function initCanvas() {
     fabricCanvas = new FabricCanvas('customizer-canvas', {
       width: CANVAS_WIDTH,
       height: CANVAS_HEIGHT,
-      backgroundColor: '#c0c0c0',
+      backgroundColor: 'transparent', // Transparent to see background layers
       selection: true,
       preserveObjectStacking: true
     });
 
     drawGarment();
 
-    // Show/hide element controls when object is selected
     fabricCanvas.on('selection:created', () => toggleElementControls(true));
     fabricCanvas.on('selection:updated', () => toggleElementControls(true));
     fabricCanvas.on('selection:cleared', () => toggleElementControls(false));
@@ -222,40 +372,25 @@ async function drawGarment() {
   // Save user objects before clearing
   const userObjects = fabricCanvas.getObjects().filter(obj => obj.isUserObject);
   fabricCanvas.clear();
-  fabricCanvas.backgroundColor = '#c0c0c0';
+  fabricCanvas.backgroundColor = 'transparent';
 
-  // Get garment SVG — add explicit width/height for proper rendering
-  const garment = garmentSVGs[selectedGarmentType];
-  let svgString = (currentView === 'front' ? garment.front : garment.back)
-    .replace(/GARMENT_COLOR/g, selectedColor.hex);
-  // Ensure SVG has explicit dimensions for the blob
-  svgString = svgString.replace('<svg ', '<svg width="300" height="400" ');
+  const mockupInfo = garmentMockups[selectedGarmentType];
+  const mockupSrc = currentView === 'front' ? mockupInfo.front : mockupInfo.back;
+  const printArea = currentView === 'front' ? mockupInfo.printArea.front : mockupInfo.printArea.back;
 
-  // Create garment image from SVG blob
-  const svgBlob = new Blob([svgString], { type: 'image/svg+xml' });
-  const url = URL.createObjectURL(svgBlob);
+  try {
+    const transparentUrl = await processImageTransparency(mockupSrc);
 
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
-    fabricCanvas.backgroundColor = '#c0c0c0';
+    // Update HTML/CSS preview layers
+    const colorLayer = document.getElementById('garment-color-layer');
+    const textureLayer = document.getElementById('garment-texture-layer');
 
-    // Create fabric image for the garment
-    const fabricImg = new fabric.FabricImage(img, {
-      left: CANVAS_WIDTH / 2,
-      top: CANVAS_HEIGHT / 2,
-      originX: 'center',
-      originY: 'center',
-      scaleX: (CANVAS_WIDTH * 0.85) / img.naturalWidth,
-      scaleY: (CANVAS_HEIGHT * 0.85) / img.naturalHeight,
-      selectable: false,
-      evented: false,
-      isGarment: true,
-      shadow: new fabric.Shadow({ color: 'rgba(0,0,0,0.15)', blur: 15, offsetX: 3, offsetY: 3 })
-    });
-
-    fabricCanvas.add(fabricImg);
-    fabricCanvas.sendObjectToBack(fabricImg);
+    if (colorLayer && textureLayer) {
+      colorLayer.style.backgroundColor = selectedColor.hex;
+      colorLayer.style.maskImage = `url("${transparentUrl}")`;
+      colorLayer.style.webkitMaskImage = `url("${transparentUrl}")`;
+      textureLayer.style.backgroundImage = `url("${transparentUrl}")`;
+    }
 
     // Re-add user objects
     userObjects.forEach(obj => {
@@ -263,20 +398,14 @@ async function drawGarment() {
     });
 
     // Draw print area guide (dashed rectangle)
-    const printArea = garment.printArea;
-    const sx = (CANVAS_WIDTH * 0.85) / 300;
-    const sy = (CANVAS_HEIGHT * 0.85) / 400;
-    const ox = (CANVAS_WIDTH - CANVAS_WIDTH * 0.85) / 2;
-    const oy = (CANVAS_HEIGHT - CANVAS_HEIGHT * 0.85) / 2;
-
     const rect = new fabric.Rect({
-      left: ox + printArea.x * sx,
-      top: oy + printArea.y * sy,
-      width: printArea.width * sx,
-      height: printArea.height * sy,
+      left: printArea.x,
+      top: printArea.y,
+      width: printArea.width,
+      height: printArea.height,
       fill: 'transparent',
-      stroke: 'rgba(255, 105, 180, 0.3)',
-      strokeWidth: 1,
+      stroke: 'rgba(255, 105, 180, 0.4)',
+      strokeWidth: 1.5,
       strokeDashArray: [5, 5],
       selectable: false,
       evented: false,
@@ -285,39 +414,13 @@ async function drawGarment() {
 
     fabricCanvas.add(rect);
     fabricCanvas.sendObjectToBack(rect);
-    fabricCanvas.sendObjectToBack(fabricImg);
     fabricCanvas.renderAll();
 
-    URL.revokeObjectURL(url);
-  };
-  img.onerror = (err) => {
-    console.error('Failed to load garment SVG:', err);
-    // Fallback: just render a colored rectangle as garment
-    const rectBg = new fabric.Rect({
-      left: CANVAS_WIDTH * 0.1,
-      top: CANVAS_HEIGHT * 0.05,
-      width: CANVAS_WIDTH * 0.8,
-      height: CANVAS_HEIGHT * 0.9,
-      fill: selectedColor.hex,
-      stroke: '#999',
-      strokeWidth: 2,
-      rx: 20,
-      ry: 20,
-      selectable: false,
-      evented: false,
-      isGarment: true
-    });
-    fabricCanvas.add(rectBg);
-    fabricCanvas.sendObjectToBack(rectBg);
-
-    // Re-add user objects
-    userObjects.forEach(obj => {
-      fabricCanvas.add(obj);
-    });
-    fabricCanvas.renderAll();
-  };
-  img.src = url;
+  } catch (err) {
+    console.error('Error drawing realistic garment preview:', err);
+  }
 }
+
 
 function initColors(container) {
   const colorsEl = container.querySelector('#color-options');
@@ -624,16 +727,11 @@ function initElementControls(container) {
 }
 
 function initAddToCart(container) {
-  container.querySelector('#add-to-cart-btn').addEventListener('click', () => {
-    // Capture canvas as thumbnail
-    let thumbnail = '';
-    if (fabricCanvas) {
-      try {
-        thumbnail = fabricCanvas.toDataURL({ format: 'png', quality: 0.6, multiplier: 0.5 });
-      } catch (e) {
-        thumbnail = '';
-      }
-    }
+  container.querySelector('#add-to-cart-btn').addEventListener('click', async () => {
+    showToast('Generando vista previa...', 'info');
+
+    // Capture canvas as combined realistic thumbnail
+    const thumbnail = await generateThumbnail();
 
     const item = {
       productId: currentProduct.id,

@@ -40,6 +40,34 @@ export const garmentSVGs = {
   }
 };
 
+export const garmentMockups = {
+  tank: {
+    front: './images/customizer-tank-front.png',
+    back: './images/customizer-tank-back.png',
+    printArea: {
+      front: { x: 155, y: 160, width: 190, height: 280 },
+      back: { x: 155, y: 150, width: 190, height: 290 }
+    }
+  },
+  crew: {
+    front: './images/customizer-crew-front.png',
+    back: './images/customizer-crew-back.png',
+    printArea: {
+      front: { x: 150, y: 150, width: 200, height: 290 },
+      back: { x: 150, y: 130, width: 200, height: 310 }
+    }
+  },
+  vneck: {
+    front: './images/customizer-vneck-front.png',
+    back: './images/customizer-vneck-back.png',
+    printArea: {
+      front: { x: 150, y: 170, width: 200, height: 270 },
+      back: { x: 150, y: 130, width: 200, height: 310 }
+    }
+  }
+};
+
+
 export const garmentColors = [
   { id: 'white', name: 'Blanco', hex: '#FFFFFF' },
   { id: 'black', name: 'Negro', hex: '#1a1a1a' },
