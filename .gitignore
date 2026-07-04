@@ -3,3 +3,7 @@ dist
 .env
 *.log
 .DS_Store
+
+# OpenCode / AI Agents dependencies
+.agents/
+/graphify-out
